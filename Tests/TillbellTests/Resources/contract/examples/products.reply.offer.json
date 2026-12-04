@@ -1,0 +1,20 @@
+{
+  "result": "ok",
+  "products": [
+    {
+      "productId": "premium",
+      "basePlanId": "monthly",
+      "formattedPrice": "€4.99",
+      "offer": {
+        "offerId": "first-month-40",
+        "formattedPrice": "€2.99",
+        "periods": 1
+      }
+    },
+    {
+      "productId": "premium",
+      "basePlanId": "yearly",
+      "formattedPrice": "€49.99"
+    }
+  ]
+}

@@ -17,6 +17,19 @@ final class ContractTests: XCTestCase {
         let change: PurchaseRequest = try decodeExample("purchase.request.plan_change")
         XCTAssertNotNil(change.oldPurchaseToken)
         XCTAssertEqual(change.replacementMode, .CHARGE_PRORATED_PRICE)
+
+        let offers: ProductsRequest = try decodeExample("products.request.offer")
+        XCTAssertEqual(offers.products.first?.offerId, "first-month-40")
+        XCTAssertNil(offers.products.last?.offerId)
+
+        let offer: PurchaseRequest = try decodeExample("purchase.request.offer")
+        XCTAssertEqual(offer.offerId, "first-month-40")
+        XCTAssertNil(offer.promotionalOffer)
+
+        let promotional: PurchaseRequest = try decodeExample("purchase.request.promotional_offer")
+        XCTAssertEqual(promotional.promotionalOffer, PromotionalOffer(
+            offerId: "first-month-40", keyId: "ABCDEF1234", nonce: "d2e7c6b1-4a5f-4e3b-9c8d-1f0a2b3c4d5e",
+            signature: "MEUCIQDhZ2l2ZW4gYnkgdGhlIHNlcnZlcg==", timestamp: 1_764_950_400_000))
     }
 
     func testRepliesMatchTheContractExamples() throws {
@@ -24,6 +37,10 @@ final class ContractTests: XCTestCase {
             PricedPlan(productId: "premium", basePlanId: "monthly", formattedPrice: "€4.99"),
             PricedPlan(productId: "premium", basePlanId: "yearly", formattedPrice: "€49.99"),
         ]), "products.reply.ok")
+        try assertMatches(ProductsReply(result: .ok, products: [
+            PricedPlan(productId: "premium", basePlanId: "monthly", formattedPrice: "€4.99", offer: PricedOffer(offerId: "first-month-40", formattedPrice: "€2.99", periods: 1)),
+            PricedPlan(productId: "premium", basePlanId: "yearly", formattedPrice: "€49.99"),
+        ]), "products.reply.offer")
         try assertMatches(ProductsReply(result: .unavailable, message: "BILLING_UNAVAILABLE"), "products.reply.unavailable")
         try assertMatches(PurchaseReply(result: .purchased, productId: "premium", purchaseToken: "purchase-token"), "purchase.reply.purchased")
         try assertMatches(PurchaseReply(result: .pending, productId: "premium", purchaseToken: "purchase-token"), "purchase.reply.pending")
@@ -34,6 +51,9 @@ final class ContractTests: XCTestCase {
         try assertMatches(PurchaseReply(result: .error, message: "DEVELOPER_ERROR"), "purchase.reply.error")
         try assertMatches(RestoreReply(result: .ok, purchases: [OwnedPurchase(productId: "premium", purchaseToken: "purchase-token")]), "restore.reply.ok")
         try assertMatches(RestoreReply(result: .ok, purchases: []), "restore.reply.empty")
+        try assertMatches(PurchaseReply(result: .unavailable, message: "offer_not_found"), "purchase.reply.offer_not_found")
+        try assertMatches(RedeemReply(result: .redeemed, productId: "premium.monthly", purchaseToken: "eyJhbGciOiJFUzI1NiIsIng1YyI6WyIuLi4iXX0.eyJ0cmFuc2FjdGlvbklkIjoiLi4uIn0.c2lnbmF0dXJl"), "redeemCode.reply.redeemed")
+        try assertMatches(RedeemReply(result: .dismissed), "redeemCode.reply.dismissed")
         try assertMatches(ExternalOfferReply(result: .unavailable, message: "BILLING_UNAVAILABLE"), "externalOffer.reply.unavailable")
     }
 
@@ -44,7 +64,7 @@ final class ContractTests: XCTestCase {
 
     func testEveryReplyTheStoreBuildsValidates() async throws {
         let client = FakeStoreClient()
-        client.catalog = [StoreProduct(id: "premium.monthly", displayPrice: "€4.99")]
+        client.catalog = [StoreProduct(id: "premium.monthly", displayPrice: "€4.99", offers: [StoreOffer(id: "launch40", displayPrice: "€2.99", periodCount: 1)])]
         client.entitlements = [StoreTransaction(productId: "premium.monthly", jws: "jws")]
         let store = TillbellStore(client: client)
         let validPurchase = #"{"productId":"premium.yearly","basePlanId":null,"obfuscatedAccountId":"6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35"}"#
@@ -53,6 +73,11 @@ final class ContractTests: XCTestCase {
         replies.append(("products", await store.answer(event: "products", jsonData: #"{"products":[{"productId":"premium.monthly","basePlanId":null}]}"#)))
         replies.append(("products", await store.answer(event: "products", jsonData: "not json")))
         replies.append(("restore", await store.answer(event: "restore", jsonData: "{}")))
+        for outcome: StoreRedeemOutcome in [.redeemed(StoreTransaction(productId: "premium.monthly", jws: "jws")), .dismissed, .unavailable("x"), .failed("x")] {
+            client.redeemOutcome = outcome
+            replies.append(("redeemCode", await store.answer(event: "redeemCode", jsonData: "{}")))
+        }
+        replies.append(("products", await store.answer(event: "products", jsonData: #"{"products":[{"productId":"premium.monthly","basePlanId":null,"offerId":"launch40"}]}"#)))
         replies.append(("purchase", await store.answer(event: "purchase", jsonData: "{}")))
         for outcome: StorePurchaseOutcome in [.purchased(StoreTransaction(productId: "premium.yearly", jws: "jws")), .pending, .canceled, .unavailable("x"), .failed("x")] {
             client.outcome = outcome
@@ -67,7 +92,7 @@ final class ContractTests: XCTestCase {
         replies.append(("products", await store.answer(event: "products", jsonData: #"{"products":[{"productId":"premium.monthly","basePlanId":null}]}"#)))
         // Pages outside the allowed hosts get error replies.
         store.allowedHosts = ["example.com"]
-        for event in ["products", "purchase", "restore", "externalOffer"] {
+        for event in ["products", "purchase", "restore", "redeemCode", "externalOffer"] {
             replies.append((event, await store.answer(event: event, jsonData: #"{"metadata":{"url":"https://evil.test/"}}"#)))
         }
 
@@ -155,6 +180,7 @@ final class ContractTests: XCTestCase {
         case is String: "string"
         case is [Any]: "array"
         case is [String: Any]: "object"
+        case is NSNumber: "integer"
         default: "other"
         }
     }

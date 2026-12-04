@@ -13,7 +13,7 @@ import UIKit
 /// Hotwire.registerBridgeComponents([TillbellComponent.self])
 /// ```
 ///
-/// It answers the page's `products`, `purchase` and `restore` messages, always, including on
+/// It answers the page's `products`, `purchase`, `restore` and `redeemCode` messages, always, including on
 /// errors, replies `unavailable` to `externalOffer` (the App Store has no external offers
 /// program), and opens the App Store subscription management sheet on `manage`. It reports what
 /// the App Store says and never grants access: the server verifies every purchase.

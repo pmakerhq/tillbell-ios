@@ -48,7 +48,12 @@ final class TillbellStore {
         do {
             let found = Dictionary(uniqueKeysWithValues: try await client.products(ids: ids).map { ($0.id, $0) })
             let priced = plans.filter { $0.basePlanId == nil }.compactMap { plan in
-                found[plan.productId].map { PricedPlan(productId: plan.productId, basePlanId: nil, formattedPrice: $0.displayPrice) }
+                found[plan.productId].map { product in
+                    // No such offer: the plan is priced without one, never an error.
+                    let offer = plan.offerId.flatMap { id in product.offers.first { $0.id == id } }
+                        .map { PricedOffer(offerId: $0.id, formattedPrice: $0.displayPrice, periods: $0.periodCount) }
+                    return PricedPlan(productId: plan.productId, basePlanId: nil, formattedPrice: product.displayPrice, offer: offer)
+                }
             }
             return ProductsReply(result: .ok, products: priced)
         } catch let error as StoreError {
@@ -70,6 +75,13 @@ final class TillbellStore {
         guard let appAccountToken = UUID(uuidString: request.obfuscatedAccountId) else {
             return PurchaseReply(result: .error, message: "obfuscatedAccountId must be a UUID, the App Store appAccountToken")
         }
+        var signedOffer: StoreSignedOffer?
+        if let offer = request.promotionalOffer {
+            guard let nonce = UUID(uuidString: offer.nonce), let signature = Data(base64Encoded: offer.signature) else {
+                return PurchaseReply(result: .error, message: "promotionalOffer needs a UUID nonce and a base64 signature")
+            }
+            signedOffer = StoreSignedOffer(offerId: offer.offerId, keyId: offer.keyId, nonce: nonce, signature: signature, timestamp: offer.timestamp)
+        }
         guard client.canMakePayments else { return PurchaseReply(result: .unavailable, message: cannotPayMessage) }
 
         // The App Store would show its own "already subscribed" sheet. Reply already_owned
@@ -81,7 +93,7 @@ final class TillbellStore {
 
         // A plan change needs nothing more: the App Store replaces the subscription of the same
         // subscription group, at once for an upgrade and at the next renewal for a downgrade.
-        switch await client.purchase(productId: request.productId, appAccountToken: appAccountToken) {
+        switch await client.purchase(productId: request.productId, appAccountToken: appAccountToken, offer: signedOffer) {
         case .purchased(let transaction):
             return PurchaseReply(result: .purchased, productId: transaction.productId, purchaseToken: transaction.jws)
         case .pending:
@@ -104,7 +116,18 @@ final class TillbellStore {
         return RestoreReply(result: .ok, purchases: purchases)
     }
 
-    /// The JSON reply to a `products`, `purchase`, `restore` or `externalOffer` message, or nil
+    /// Opens the offer code sheet. `redeemed` carries the subscription the code granted, like a purchase.
+    func redeemCode() async -> RedeemReply {
+        guard client.canMakePayments else { return RedeemReply(result: .unavailable, message: cannotPayMessage) }
+        switch await client.redeemCode() {
+        case .redeemed(let transaction): return RedeemReply(result: .redeemed, productId: transaction.productId, purchaseToken: transaction.jws)
+        case .dismissed: return RedeemReply(result: .dismissed)
+        case .unavailable(let message): return RedeemReply(result: .unavailable, message: message)
+        case .failed(let message): return RedeemReply(result: .error, message: message)
+        }
+    }
+
+    /// The JSON reply to a `products`, `purchase`, `restore`, `redeemCode` or `externalOffer` message, or nil
     /// for messages that get no reply. A malformed request gets an `error` reply, so the page
     /// never waits forever, except `externalOffer`, which is always `unavailable` on the App Store.
     func answer(event: String, jsonData: String) async -> String? {
@@ -114,6 +137,7 @@ final class TillbellStore {
             case "products": return encode(ProductsReply(result: .error, message: message))
             case "purchase": return encode(PurchaseReply(result: .error, message: message))
             case "restore": return encode(RestoreReply(result: .error, message: message))
+            case "redeemCode": return encode(RedeemReply(result: .error, message: message))
             case "externalOffer": return encode(ExternalOfferReply(result: .error, message: message))
             default: return nil
             }
@@ -135,6 +159,8 @@ final class TillbellStore {
             return encode(reply)
         case "restore":
             return encode(await restore())
+        case "redeemCode":
+            return encode(await redeemCode())
         case "externalOffer":
             // The request is not even decoded: whatever its action, and malformed too, the
             // App Store has no external offers program, so the page keeps the in-app purchase.

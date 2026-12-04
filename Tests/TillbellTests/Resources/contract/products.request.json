@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/pmakerhq/tillbell-rails/blob/main/contract/products.request.json",
   "title": "products (page to native)",
-  "description": "Asks the native app for the localized price of each plan shown by the paywall.",
+  "description": "Asks the native app for the localized price of each plan shown by the paywall, and of the offer the page names for a plan.",
   "type": "object",
   "required": [
     "products"
@@ -30,6 +30,11 @@
               "null"
             ],
             "description": "Google Play base plan id, or null for the product's only base plan."
+          },
+          "offerId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Id of an offer of the product. Google Play: the offerId of an offer of the base plan (SubscriptionOfferDetails). App Store: the identifier of a promotional offer of the product."
           }
         }
       }

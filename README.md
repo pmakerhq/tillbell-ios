@@ -41,7 +41,8 @@ Your paywall is a normal server-rendered Rails page, with the `tillbell` Stimulu
 1. look up the localized price of each plan shown on the paywall (`products`);
 2. open the App Store purchase sheet for the selected subscription, tagged with the identifier created by Rails (`appAccountToken`), plan changes included (`purchase`);
 3. list the subscriptions the App Store account is entitled to (`restore`);
-4. open the App Store sheet where the customer manages their subscriptions (`manage`).
+4. open the App Store sheet where the customer manages their subscriptions (`manage`);
+5. open the App Store offer code sheet and report the subscription the code granted (`redeemCode`).
 
 It replies `unavailable` to `externalOffer`, Google Play's external offers program: the App Store has none, so the page keeps the in-app purchase.
 
@@ -74,7 +75,7 @@ Choose *Up to Next Minor Version* from `0.2.0`: before 1.0, a minor release can 
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/pmakerhq/tillbell-ios", .upToNextMinor(from: "0.2.0")),
+    .package(url: "https://github.com/pmakerhq/tillbell-ios", .upToNextMinor(from: "0.4.0")),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [.product(name: "Tillbell", package: "tillbell-ios")]),
@@ -147,6 +148,9 @@ The [bridge contract](https://github.com/pmakerhq/tillbell-rails/blob/main/docs/
 | `already_owned` | A current entitlement, bought by this account, to the requested product |
 | `unavailable` | `AppStore.canMakePayments` is false, `notAvailableInStorefront`, `productUnavailable`, `purchaseNotAllowed` |
 | `restore` | `Transaction.currentEntitlements`, without family-shared ones |
+| `offerId` (`products`) | The product's `subscription.promotionalOffers` entry with that `id`. The reply's `offer` has its `displayPrice` and `periodCount` (`periods`). A missing offer is left out, never an error. |
+| `promotionalOffer` (`purchase`) | `Product.PurchaseOption.promotionalOffer(offerID:keyID:nonce:signature:timestamp:)` next to the `appAccountToken`. The server signs it; `nonce` must be a UUID and `signature` base64, otherwise `error`. A bad signature or an offer the customer is not eligible for makes StoreKit fail, which is an `error` reply. `offerId` alone is ignored. |
+| `redeemCode` | `AppStore.presentOfferCodeRedeemSheet(in:)` (iOS 16+, `unavailable` before). `redeemed` with the new subscription's `productId` and signed transaction when one appears within about 6 seconds of the sheet closing, `dismissed` otherwise (restore still lists a late one). |
 | `manage` | `AppStore.showManageSubscriptions(in:)`, or `https://apps.apple.com/account/subscriptions` |
 | `externalOffer` | Always `unavailable`, malformed requests too: the App Store has no external offers program |
 

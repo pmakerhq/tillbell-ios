@@ -44,6 +44,33 @@
             "type": "string",
             "minLength": 1,
             "description": "ProductDetails formattedPrice of the base plan's regular pricing phase, e.g. \"\u20ac4.99\"."
+          },
+          "offer": {
+            "type": "object",
+            "description": "The offer the request named for this product, when the store offers it to this customer. Left out when no offerId was requested or the offer does not exist, never an error.",
+            "required": [
+              "offerId",
+              "formattedPrice",
+              "periods"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "offerId": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The offerId of the request."
+              },
+              "formattedPrice": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Price of the offer's first discounted phase, formatted like the product's: the formattedPrice of its first PricingPhase on Google Play, SubscriptionOffer.displayPrice on the App Store."
+              },
+              "periods": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Number of billing periods that phase lasts: PricingPhase.billingCycleCount on Google Play, SubscriptionOffer.periodCount on the App Store."
+              }
+            }
           }
         }
       }

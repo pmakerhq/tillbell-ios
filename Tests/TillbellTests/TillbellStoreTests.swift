@@ -10,9 +10,12 @@ final class FakeStoreClient: StoreClient {
     var productsError: StoreError?
     var entitlements: [StoreTransaction] = []
     var outcome: StorePurchaseOutcome = .canceled
+    var redeemOutcome: StoreRedeemOutcome = .dismissed
 
     private(set) var queriedIds: [[String]] = []
     private(set) var purchases: [(productId: String, appAccountToken: UUID)] = []
+    private(set) var offers: [StoreSignedOffer?] = []
+    private(set) var redeemCalls = 0
 
     func products(ids: [String]) async throws -> [StoreProduct] {
         queriedIds.append(ids)
@@ -20,9 +23,15 @@ final class FakeStoreClient: StoreClient {
         return catalog.filter { ids.contains($0.id) }
     }
 
-    func purchase(productId: String, appAccountToken: UUID) async -> StorePurchaseOutcome {
+    func purchase(productId: String, appAccountToken: UUID, offer: StoreSignedOffer?) async -> StorePurchaseOutcome {
         purchases.append((productId, appAccountToken))
+        offers.append(offer)
         return outcome
+    }
+
+    func redeemCode() async -> StoreRedeemOutcome {
+        redeemCalls += 1
+        return redeemOutcome
     }
 
     func subscriptions() async -> [StoreTransaction] { entitlements }
@@ -37,7 +46,7 @@ final class TillbellStoreTests: XCTestCase {
     override func setUp() async throws {
         client = FakeStoreClient()
         client.catalog = [
-            StoreProduct(id: "premium.monthly", displayPrice: "€4.99"),
+            StoreProduct(id: "premium.monthly", displayPrice: "€4.99", offers: [StoreOffer(id: "launch40", displayPrice: "€2.99", periodCount: 1)]),
             StoreProduct(id: "premium.yearly", displayPrice: "€49.99"),
         ]
         store = TillbellStore(client: client)
@@ -120,6 +129,19 @@ final class TillbellStoreTests: XCTestCase {
         XCTAssertEqual(error, ProductsReply(result: .error, message: "networkError"))
     }
 
+    func testAnOfferIsPricedWhenTheProductHasIt() async {
+        let reply = await store.products([
+            Plan(productId: "premium.monthly", offerId: "launch40"),
+            Plan(productId: "premium.yearly", offerId: "launch40"),
+            Plan(productId: "premium.monthly", offerId: "unknown"),
+        ])
+        XCTAssertEqual(reply.products, [
+            PricedPlan(productId: "premium.monthly", basePlanId: nil, formattedPrice: "€4.99", offer: PricedOffer(offerId: "launch40", formattedPrice: "€2.99", periods: 1)),
+            PricedPlan(productId: "premium.yearly", basePlanId: nil, formattedPrice: "€49.99"),
+            PricedPlan(productId: "premium.monthly", basePlanId: nil, formattedPrice: "€4.99"),
+        ])
+    }
+
     // MARK: purchase
 
     func testPurchasePassesTheAccountIdUnchangedAsTheAppAccountToken() async {
@@ -167,6 +189,32 @@ final class TillbellStoreTests: XCTestCase {
         XCTAssertEqual(client.purchases.map(\.productId), ["premium.yearly"])
     }
 
+    func testASignedPromotionalOfferIsDecodedAndPassedToStoreKit() async {
+        let nonce = "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c36"
+        let json = #"{"productId":"premium.monthly","obfuscatedAccountId":"\#(accountId)","offerId":"launch40","promotionalOffer":{"offerId":"launch40","keyId":"KEY1","nonce":"\#(nonce)","signature":"c2ln","timestamp":1700000000000}}"#
+        client.outcome = .canceled
+        _ = await store.answer(event: "purchase", jsonData: json)
+        XCTAssertEqual(client.offers, [StoreSignedOffer(offerId: "launch40", keyId: "KEY1", nonce: UUID(uuidString: nonce)!, signature: Data("sig".utf8), timestamp: 1_700_000_000_000)])
+    }
+
+    func testAnOfferIdWithoutASignedOfferIsIgnored() async {
+        let json = #"{"productId":"premium.monthly","obfuscatedAccountId":"\#(accountId)","offerId":"launch40"}"#
+        _ = await store.answer(event: "purchase", jsonData: json)
+        XCTAssertEqual(client.offers.count, 1)
+        XCTAssertNil(client.offers[0])
+    }
+
+    func testABadSignedOfferIsRefusedBeforeTheSheet() async {
+        for (nonce, signature) in [("nope", "c2ln"), ("6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c36", "***")] {
+            let offer = PromotionalOffer(offerId: "launch40", keyId: "KEY1", nonce: nonce, signature: signature, timestamp: 1)
+            var bad = request("premium.monthly")
+            bad.promotionalOffer = offer
+            let reply = await store.purchase(bad)
+            XCTAssertEqual(reply.result, .error)
+        }
+        XCTAssertTrue(client.purchases.isEmpty)
+    }
+
     func testMalformedRequestsAreRefusedBeforeTheSheet() async {
         var tokenOnly = request("premium.yearly")
         tokenOnly.oldPurchaseToken = "old"
@@ -206,6 +254,38 @@ final class TillbellStoreTests: XCTestCase {
         XCTAssertEqual(reply, RestoreReply(result: .ok, purchases: [
             OwnedPurchase(productId: "premium.monthly", purchaseToken: "a"), OwnedPurchase(productId: "family", purchaseToken: "b"),
         ]))
+    }
+
+    // MARK: redeemCode
+
+    func testRedeemCodeRepliesWithTheGrantedSubscription() async {
+        client.redeemOutcome = .redeemed(StoreTransaction(productId: "premium.monthly", jws: "jws"))
+        let reply = await store.redeemCode()
+        XCTAssertEqual(reply, RedeemReply(result: .redeemed, productId: "premium.monthly", purchaseToken: "jws"))
+    }
+
+    func testRedeemCodeOtherOutcomes() async {
+        let cases: [(StoreRedeemOutcome, RedeemReply)] = [
+            (.dismissed, RedeemReply(result: .dismissed)),
+            (.unavailable("x"), RedeemReply(result: .unavailable, message: "x")),
+            (.failed("y"), RedeemReply(result: .error, message: "y")),
+        ]
+        for (outcome, expected) in cases {
+            client.redeemOutcome = outcome
+            let reply = await store.redeemCode()
+            XCTAssertEqual(reply, expected)
+        }
+        client.canMakePayments = false
+        let reply = await store.redeemCode()
+        XCTAssertEqual(reply.result, .unavailable)
+        XCTAssertEqual(client.redeemCalls, 3)
+    }
+
+    func testRedeemCodeFromAnUntrustedPageIsRefused() async {
+        store.allowedHosts = ["example.com"]
+        let reply = await store.answer(event: "redeemCode", jsonData: #"{"metadata":{"url":"https://evil.test/"}}"#)
+        XCTAssertTrue(reply?.contains(#""result":"error""#) ?? false)
+        XCTAssertEqual(client.redeemCalls, 0)
     }
 
     // MARK: externalOffer

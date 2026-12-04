@@ -1,0 +1,16 @@
+{
+  "productId": "premium.monthly",
+  "basePlanId": null,
+  "obfuscatedAccountId": "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35",
+  "offerId": "first-month-40",
+  "promotionalOffer": {
+    "offerId": "first-month-40",
+    "keyId": "ABCDEF1234",
+    "nonce": "d2e7c6b1-4a5f-4e3b-9c8d-1f0a2b3c4d5e",
+    "signature": "MEUCIQDhZ2l2ZW4gYnkgdGhlIHNlcnZlcg==",
+    "timestamp": 1764950400000
+  },
+  "metadata": {
+    "url": "https://example.com/paywall"
+  }
+}
