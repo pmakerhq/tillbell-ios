@@ -14,6 +14,8 @@ import Foundation
 struct Plan: Codable, Equatable {
     let productId: String
     var basePlanId: String?
+    /// App Store: identifier of a promotional offer of the product whose price is wanted.
+    var offerId: String?
 }
 
 /// `products` request: the plans whose price the paywall shows.
@@ -31,15 +33,26 @@ struct PricedPlan: Encodable, Equatable {
     let productId: String
     let basePlanId: String?
     let formattedPrice: String
+    /// Set when the request asked for an `offerId` and the product has that promotional offer.
+    var offer: PricedOffer?
 
-    private enum CodingKeys: String, CodingKey { case productId, basePlanId, formattedPrice }
+    private enum CodingKeys: String, CodingKey { case productId, basePlanId, formattedPrice, offer }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(productId, forKey: .productId)
         try container.encode(basePlanId, forKey: .basePlanId) // Required, even when null.
         try container.encode(formattedPrice, forKey: .formattedPrice)
+        try container.encodeIfPresent(offer, forKey: .offer)
     }
+}
+
+/// The discounted phase of a promotional offer: its price for one billing period and the number
+/// of periods it lasts.
+struct PricedOffer: Encodable, Equatable {
+    let offerId: String
+    let formattedPrice: String
+    let periods: Int
 }
 
 /// `products` reply. `products` is set when `result` is ok, `message` may detail a failure.
@@ -64,6 +77,19 @@ struct PurchaseRequest: Decodable {
     let obfuscatedAccountId: String
     var oldPurchaseToken: String?
     var replacementMode: ReplacementMode?
+    /// Google Play only: ignored on the App Store unless `promotionalOffer` is set.
+    var offerId: String?
+    var promotionalOffer: PromotionalOffer?
+}
+
+/// A promotional offer signed by the server (App Store only). [nonce] is a UUID and [signature]
+/// is base64, both passed to StoreKit once decoded; [timestamp] is in milliseconds.
+struct PromotionalOffer: Decodable, Equatable {
+    let offerId: String
+    let keyId: String
+    let nonce: String
+    let signature: String
+    let timestamp: Int
 }
 
 /// Result of `purchase`.
@@ -99,5 +125,18 @@ struct RestoreReply: Encodable, Equatable {
 /// always `unavailable`; the contract's `canceled` and `externalTransactionToken` never apply.
 struct ExternalOfferReply: Encodable, Equatable {
     let result: QueryResult
+    var message: String?
+}
+
+/// Result of `redeemCode`.
+enum RedeemResult: String, Encodable {
+    case redeemed, dismissed, unavailable, error
+}
+
+/// `redeemCode` reply. `productId` and `purchaseToken` are set for redeemed.
+struct RedeemReply: Encodable, Equatable {
+    let result: RedeemResult
+    var productId: String?
+    var purchaseToken: String?
     var message: String?
 }

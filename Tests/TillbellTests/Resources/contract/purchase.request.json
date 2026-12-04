@@ -44,6 +44,50 @@
       ],
       "description": "SubscriptionUpdateParams.ReplacementMode, chosen by the server and passed through."
     },
+    "offerId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Google Play: buy the offer whose basePlanId and offerId match, with its offerToken (ProductDetailsParams.setOfferToken). Not found: reply unavailable with message offer_not_found, never the base plan's price. The App Store ignores it without promotionalOffer."
+    },
+    "promotionalOffer": {
+      "type": "object",
+      "description": "App Store only, ignored by Google Play: a promotional offer signed by the server, passed to Product.PurchaseOption.promotionalOffer(offerID:keyID:nonce:signature:timestamp:) next to the appAccountToken.",
+      "required": [
+        "offerId",
+        "keyId",
+        "nonce",
+        "signature",
+        "timestamp"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "offerId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Promotional offer identifier."
+        },
+        "keyId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Id of the App Store Connect key that signed the offer."
+        },
+        "nonce": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "description": "Lowercase UUID, unique to this signature."
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Base64 ECDSA (P-256, SHA-256) signature."
+        },
+        "timestamp": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "When the server signed the offer, in milliseconds since the epoch."
+        }
+      }
+    },
     "metadata": {
       "type": "object",
       "description": "Added by @hotwired/hotwire-native-bridge to every message sent by the page.",

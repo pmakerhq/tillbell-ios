@@ -5,6 +5,10 @@ JSON Schemas (draft 2020-12) and examples of the Tillbell bridge contract, copie
 (commit `1732c157b73e808138a54820e29261d576766aff`, pull request pmakerhq/tillbell-rails#5, which
 allows `pending` without `purchaseToken`).
 
+The `products` and `purchase` offer fields and the `redeemCode` schemas and examples come from the
+tillbell-rails change that adds promotional offers and offer codes (tillbell-rails issue
+stonesquare/oddscore-platform#4194), copied from its working tree before release.
+
 The `externalOffer` schemas and examples come from the tillbell-rails change that adds the
 `externalOffer` message, not yet released: they replace this note once it ships.
 

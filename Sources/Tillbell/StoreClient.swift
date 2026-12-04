@@ -1,10 +1,41 @@
 import Foundation
 import StoreKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// A subscription product of the App Store, with its price formatted for the storefront.
 struct StoreProduct: Equatable, Sendable {
     let id: String
     let displayPrice: String
+    /// Promotional offers of the product, with an identifier.
+    var offers: [StoreOffer] = []
+}
+
+/// A promotional offer of a subscription: [displayPrice] is the price of one billing period,
+/// for [periodCount] periods.
+struct StoreOffer: Equatable, Sendable {
+    let id: String
+    let displayPrice: String
+    let periodCount: Int
+}
+
+/// A promotional offer signed by the server, decoded for StoreKit.
+struct StoreSignedOffer: Equatable, Sendable {
+    let offerId: String
+    let keyId: String
+    let nonce: UUID
+    let signature: Data
+    let timestamp: Int
+}
+
+/// Outcome of the App Store offer code sheet.
+enum StoreRedeemOutcome: Equatable, Sendable {
+    case redeemed(StoreTransaction)
+    /// The sheet closed and no new subscription transaction showed up.
+    case dismissed
+    case unavailable(String)
+    case failed(String)
 }
 
 /// A verified StoreKit transaction, reduced to what the contract reports. [jws] is the signed
@@ -43,7 +74,11 @@ protocol StoreClient {
     func products(ids: [String]) async throws -> [StoreProduct]
 
     /// Opens the purchase sheet and returns its outcome. A purchased transaction is finished.
-    func purchase(productId: String, appAccountToken: UUID) async -> StorePurchaseOutcome
+    /// With [offer], the purchase uses that signed promotional offer.
+    func purchase(productId: String, appAccountToken: UUID, offer: StoreSignedOffer?) async -> StorePurchaseOutcome
+
+    /// Opens the offer code redemption sheet and returns the subscription it granted, if any.
+    func redeemCode() async -> StoreRedeemOutcome
 
     /// The auto-renewable subscriptions the account is entitled to (`Transaction.currentEntitlements`).
     func subscriptions() async -> [StoreTransaction]
@@ -76,18 +111,30 @@ final class AppStoreClient: StoreClient {
         do {
             return try await Product.products(for: ids)
                 .filter { $0.type == .autoRenewable }
-                .map { StoreProduct(id: $0.id, displayPrice: $0.displayPrice) }
+                .map { product in
+                    let offers = (product.subscription?.promotionalOffers ?? []).compactMap { offer in
+                        offer.id.map { StoreOffer(id: $0, displayPrice: offer.displayPrice, periodCount: offer.periodCount) }
+                    }
+                    return StoreProduct(id: product.id, displayPrice: product.displayPrice, offers: offers)
+                }
         } catch {
             throw StoreError(unavailable: Self.isUnavailable(error), message: String(describing: error))
         }
     }
 
-    func purchase(productId: String, appAccountToken: UUID) async -> StorePurchaseOutcome {
+    func purchase(productId: String, appAccountToken: UUID, offer: StoreSignedOffer?) async -> StorePurchaseOutcome {
         do {
             guard let product = try await Product.products(for: [productId]).first(where: { $0.type == .autoRenewable }) else {
                 return .failed("Unknown App Store subscription: \(productId)")
             }
-            switch try await product.purchase(options: [.appAccountToken(appAccountToken)]) {
+            var options: Set<Product.PurchaseOption> = [.appAccountToken(appAccountToken)]
+            if let offer {
+                // Deprecated since iOS 26 in favor of JWS-signed offers; the bridge contract
+                // carries the original ECDSA signature, which every supported iOS accepts.
+                options.insert(.promotionalOffer(offerID: offer.offerId, keyID: offer.keyId, nonce: offer.nonce,
+                                                 signature: offer.signature, timestamp: offer.timestamp))
+            }
+            switch try await product.purchase(options: options) {
             case .success(let verification):
                 guard case .verified(let transaction) = verification else {
                     return .failed("StoreKit could not verify the transaction")
@@ -111,18 +158,48 @@ final class AppStoreClient: StoreClient {
         }
     }
 
-    func subscriptions() async -> [StoreTransaction] {
-        var owned: [StoreTransaction] = []
-        for await result in Transaction.currentEntitlements {
-            // Unverified and family-shared transactions are not reported: neither carries this
-            // customer's appAccountToken, so the server would reject them anyway, and a shared
-            // subscription must not stop the customer from buying their own.
-            guard case .verified(let transaction) = result,
-                  transaction.productType == .autoRenewable,
-                  transaction.ownershipType == .purchased else { continue }
-            owned.append(StoreTransaction(productId: transaction.productID, jws: result.jwsRepresentation))
+    func redeemCode() async -> StoreRedeemOutcome {
+        #if canImport(UIKit) && !os(watchOS) && !os(tvOS)
+        guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
+            return .unavailable("No active window scene to present the offer code sheet")
         }
-        return owned
+        guard #available(iOS 16.0, *) else { return .unavailable("Offer codes need iOS 16") }
+        let known = Set(await entitlements().map(\.id))
+        do {
+            try await AppStore.presentOfferCodeRedeemSheet(in: scene)
+        } catch {
+            return .failed(String(describing: error))
+        }
+        // The sheet reports nothing about the code. The transaction it creates reaches the app
+        // a moment after the sheet closes, so look for a subscription that was not there before.
+        // ponytail: polls for 6 s, then reports dismissed; a late transaction is still returned by restore.
+        for _ in 0..<12 {
+            if let new = await entitlements().first(where: { !known.contains($0.id) }) {
+                return .redeemed(StoreTransaction(productId: new.productId, jws: new.jws))
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        return .dismissed
+        #else
+        return .unavailable("Offer codes need UIKit")
+        #endif
+    }
+
+    private func entitlements() async -> [(id: UInt64, productId: String, jws: String)] {
+        var found: [(id: UInt64, productId: String, jws: String)] = []
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result, transaction.productType == .autoRenewable,
+                  transaction.ownershipType == .purchased else { continue }
+            found.append((transaction.id, transaction.productID, result.jwsRepresentation))
+        }
+        return found
+    }
+
+    func subscriptions() async -> [StoreTransaction] {
+        // Unverified and family-shared transactions are not reported: neither carries this
+        // customer's appAccountToken, so the server would reject them anyway, and a shared
+        // subscription must not stop the customer from buying their own.
+        await entitlements().map { StoreTransaction(productId: $0.productId, jws: $0.jws) }
     }
 
     // The contract's "unavailable": the App Store cannot sell this here, as opposed to an error.

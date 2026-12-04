@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pmakerhq/tillbell-rails/blob/main/contract/redeemCode.reply.json",
+  "title": "redeemCode (native to page)",
+  "description": "Outcome of the offer code sheet. The page posts the purchaseToken of a redeemed code to the server, like a purchase.",
+  "type": "object",
+  "required": [
+    "result"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "result": {
+      "enum": [
+        "redeemed",
+        "dismissed",
+        "unavailable",
+        "error"
+      ],
+      "description": "redeemed: a new verified subscription transaction appeared while the sheet was open. dismissed: the sheet closed without one. unavailable: the store has no offer code sheet (Google Play, where codes are entered in the purchase sheet). error: anything else."
+    },
+    "productId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "App Store product identifier of the redeemed subscription."
+    },
+    "purchaseToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The signed StoreKit transaction (VerificationResult.jwsRepresentation)."
+    },
+    "message": {
+      "type": "string",
+      "description": "Developer-facing detail, never shown to the customer."
+    }
+  },
+  "if": {
+    "properties": {
+      "result": {
+        "const": "redeemed"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "productId",
+      "purchaseToken"
+    ]
+  }
+}

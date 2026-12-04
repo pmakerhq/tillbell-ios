@@ -1,0 +1,16 @@
+{
+  "products": [
+    {
+      "productId": "premium",
+      "basePlanId": "monthly",
+      "offerId": "first-month-40"
+    },
+    {
+      "productId": "premium",
+      "basePlanId": "yearly"
+    }
+  ],
+  "metadata": {
+    "url": "https://example.com/paywall"
+  }
+}
