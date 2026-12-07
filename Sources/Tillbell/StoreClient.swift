@@ -1,4 +1,5 @@
 import Foundation
+import os
 import StoreKit
 #if canImport(UIKit)
 import UIKit
@@ -87,6 +88,11 @@ protocol StoreClient {
 /// [StoreClient] backed by StoreKit 2.
 @MainActor
 final class AppStoreClient: StoreClient {
+    // The products last returned by `products(ids:)`, reused by `purchase` so the sheet opens
+    // without asking the App Store for the product again. The paywall loads its products before
+    // it lets anyone buy, so a purchase almost always finds its product here.
+    private var loaded: [String: Product] = [:]
+
     init() {
         // Subscription purchases completed outside the purchase sheet (Ask to Buy approved,
         // renewals, a purchase interrupted by the app being killed) arrive here, unfinished ones
@@ -109,9 +115,13 @@ final class AppStoreClient: StoreClient {
 
     func products(ids: [String]) async throws -> [StoreProduct] {
         do {
-            return try await Product.products(for: ids)
-                .filter { $0.type == .autoRenewable }
-                .map { product in
+            let started = Date()
+            let products = try await Product.products(for: ids).filter { $0.type == .autoRenewable }
+            logger.debug("App Store products answered in \(Self.milliseconds(since: started)) ms")
+            // A product the App Store no longer returns is forgotten, so a purchase asks for it again.
+            ids.forEach { loaded[$0] = nil }
+            products.forEach { loaded[$0.id] = $0 }
+            return products.map { product in
                     let offers = (product.subscription?.promotionalOffers ?? []).compactMap { offer in
                         offer.id.map { StoreOffer(id: $0, displayPrice: offer.displayPrice, periodCount: offer.periodCount) }
                     }
@@ -124,7 +134,12 @@ final class AppStoreClient: StoreClient {
 
     func purchase(productId: String, appAccountToken: UUID, offer: StoreSignedOffer?) async -> StorePurchaseOutcome {
         do {
-            guard let product = try await Product.products(for: [productId]).first(where: { $0.type == .autoRenewable }) else {
+            let started = Date()
+            var product = loaded[productId]
+            if product == nil {
+                product = try await Product.products(for: [productId]).first(where: { $0.type == .autoRenewable })
+            }
+            guard let product else {
                 return .failed("Unknown App Store subscription: \(productId)")
             }
             var options: Set<Product.PurchaseOption> = [.appAccountToken(appAccountToken)]
@@ -134,6 +149,7 @@ final class AppStoreClient: StoreClient {
                 options.insert(.promotionalOffer(offerID: offer.offerId, keyID: offer.keyId, nonce: offer.nonce,
                                                  signature: offer.signature, timestamp: offer.timestamp))
             }
+            logger.debug("Purchase sheet requested \(Self.milliseconds(since: started)) ms after the purchase message")
             switch try await product.purchase(options: options) {
             case .success(let verification):
                 guard case .verified(let transaction) = verification else {
@@ -199,7 +215,14 @@ final class AppStoreClient: StoreClient {
         // Unverified and family-shared transactions are not reported: neither carries this
         // customer's appAccountToken, so the server would reject them anyway, and a shared
         // subscription must not stop the customer from buying their own.
-        await entitlements().map { StoreTransaction(productId: $0.productId, jws: $0.jws) }
+        let started = Date()
+        let found = await entitlements()
+        logger.debug("Subscription entitlements read in \(Self.milliseconds(since: started)) ms")
+        return found.map { StoreTransaction(productId: $0.productId, jws: $0.jws) }
+    }
+
+    private static func milliseconds(since start: Date) -> Int {
+        Int(Date().timeIntervalSince(start) * 1000)
     }
 
     // The contract's "unavailable": the App Store cannot sell this here, as opposed to an error.
@@ -214,3 +237,5 @@ final class AppStoreClient: StoreClient {
         }
     }
 }
+
+private let logger = Logger(subsystem: "com.pmaker.tillbell", category: "storekit")
