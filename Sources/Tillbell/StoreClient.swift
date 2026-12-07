@@ -118,6 +118,8 @@ final class AppStoreClient: StoreClient {
             let started = Date()
             let products = try await Product.products(for: ids).filter { $0.type == .autoRenewable }
             logger.debug("App Store products answered in \(Self.milliseconds(since: started)) ms")
+            // A product the App Store no longer returns is forgotten, so a purchase asks for it again.
+            ids.forEach { loaded[$0] = nil }
             products.forEach { loaded[$0.id] = $0 }
             return products.map { product in
                     let offers = (product.subscription?.promotionalOffers ?? []).compactMap { offer in
@@ -213,7 +215,10 @@ final class AppStoreClient: StoreClient {
         // Unverified and family-shared transactions are not reported: neither carries this
         // customer's appAccountToken, so the server would reject them anyway, and a shared
         // subscription must not stop the customer from buying their own.
-        await entitlements().map { StoreTransaction(productId: $0.productId, jws: $0.jws) }
+        let started = Date()
+        let found = await entitlements()
+        logger.debug("Subscription entitlements read in \(Self.milliseconds(since: started)) ms")
+        return found.map { StoreTransaction(productId: $0.productId, jws: $0.jws) }
     }
 
     private static func milliseconds(since start: Date) -> Int {

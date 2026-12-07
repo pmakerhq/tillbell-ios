@@ -114,7 +114,9 @@ final class TillbellStoreTests: XCTestCase {
 
         let cached = await store.products([Plan(productId: "premium.monthly")])
         XCTAssertEqual(cached.products?.first?.formattedPrice, "€4.99")
-        await Task.yield()
+        // The refresh runs behind the reply, on the main actor: let it finish.
+        for _ in 0..<100 where client.queriedIds.count < 2 { await Task.yield() }
+        for _ in 0..<10 { await Task.yield() }
         let refreshed = await store.products([Plan(productId: "premium.monthly")])
         XCTAssertEqual(refreshed.products?.first?.formattedPrice, "€5.99")
     }
