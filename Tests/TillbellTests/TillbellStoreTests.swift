@@ -42,14 +42,16 @@ final class TillbellStoreTests: XCTestCase {
     private let accountId = "6f1c2a8e-3b7d-4e59-9a0c-2d4f8b1e7c35"
     private var client: FakeStoreClient!
     private var store: TillbellStore!
+    private var defaults: UserDefaults!
 
     override func setUp() async throws {
+        defaults = UserDefaults(suiteName: "tillbell-tests-\(UUID().uuidString)")
         client = FakeStoreClient()
         client.catalog = [
             StoreProduct(id: "premium.monthly", displayPrice: "€4.99", offers: [StoreOffer(id: "launch40", displayPrice: "€2.99", periodCount: 1)]),
             StoreProduct(id: "premium.yearly", displayPrice: "€49.99"),
         ]
-        store = TillbellStore(client: client)
+        store = TillbellStore(client: client, defaults: defaults)
     }
 
     // MARK: allowed hosts
@@ -104,6 +106,45 @@ final class TillbellStoreTests: XCTestCase {
         let reply = await store.products([Plan(productId: "premium.monthly"), Plan(productId: "premium.monthly")])
         XCTAssertEqual(reply.products?.count, 2)
         XCTAssertEqual(client.queriedIds, [["premium.monthly"]])
+    }
+
+    func testKnownProductsAreAnsweredAtOnceAndRefreshedBehind() async {
+        _ = await store.products([Plan(productId: "premium.monthly")])
+        client.catalog = [StoreProduct(id: "premium.monthly", displayPrice: "€5.99")]
+
+        let cached = await store.products([Plan(productId: "premium.monthly")])
+        XCTAssertEqual(cached.products?.first?.formattedPrice, "€4.99")
+        await Task.yield()
+        let refreshed = await store.products([Plan(productId: "premium.monthly")])
+        XCTAssertEqual(refreshed.products?.first?.formattedPrice, "€5.99")
+    }
+
+    func testAPlanNotYetKnownWaitsForTheAppStore() async {
+        _ = await store.products([Plan(productId: "premium.monthly")])
+        let reply = await store.products([Plan(productId: "premium.monthly"), Plan(productId: "premium.yearly")])
+        XCTAssertEqual(reply.products?.count, 2)
+        XCTAssertEqual(client.queriedIds.last, ["premium.monthly", "premium.yearly"])
+    }
+
+    func testPreloadAsksForTheProductsOfTheLastPaywall() async {
+        await store.preload()
+        XCTAssertTrue(client.queriedIds.isEmpty)
+
+        _ = await store.products([Plan(productId: "premium.yearly")])
+        let relaunched = TillbellStore(client: client, defaults: defaults)
+        await relaunched.preload()
+        XCTAssertEqual(client.queriedIds.last, ["premium.yearly"])
+
+        let reply = await relaunched.products([Plan(productId: "premium.yearly")])
+        XCTAssertEqual(reply.products?.first?.formattedPrice, "€49.99")
+        XCTAssertEqual(client.queriedIds.count, 2)
+    }
+
+    func testPreloadDoesNothingWhenTheAccountCannotPay() async {
+        defaults.set(["premium.monthly"], forKey: TillbellStore.productIdsKey)
+        client.canMakePayments = false
+        await store.preload()
+        XCTAssertTrue(client.queriedIds.isEmpty)
     }
 
     func testAnEmptyRequestDoesNotCallTheAppStore() async {

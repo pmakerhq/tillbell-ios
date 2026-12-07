@@ -41,8 +41,11 @@ public final class TillbellComponent: BridgeComponent {
     /// Starts listening to App Store transactions now rather than with the first paywall
     /// message, as Apple recommends: renewals and Ask to Buy approvals that arrive while the
     /// app runs are finished at once. Call it in `application(_:didFinishLaunchingWithOptions:)`.
+    /// It also asks the App Store for the products the last paywall showed, so the next paywall
+    /// shows its prices and opens the purchase sheet without waiting for the App Store.
     @MainActor public static func start() {
-        _ = TillbellStore.shared
+        let store = TillbellStore.shared
+        Task { await store.preload() }
     }
 
     /// Handles a message from the paywall page.

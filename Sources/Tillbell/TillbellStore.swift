@@ -9,13 +9,38 @@ final class TillbellStore {
     static let shared = TillbellStore(client: AppStoreClient())
 
     private let client: StoreClient
+    private let defaults: UserDefaults
 
     /// Hosts of the pages allowed to talk to the store, or nil to accept every page. See
     /// `TillbellComponent.allowedHosts`.
     var allowedHosts: Set<String>?
 
-    init(client: StoreClient) {
+    /// The products the App Store last returned, by identifier. A paywall whose products are all
+    /// here is answered at once, and its prices are refreshed behind the reply.
+    private var known: [String: StoreProduct] = [:]
+
+    /// Where the identifiers the last paywall asked for are kept, for `preload()` at the next launch.
+    static let productIdsKey = "tillbell.productIds"
+
+    init(client: StoreClient, defaults: UserDefaults = .standard) {
         self.client = client
+        self.defaults = defaults
+    }
+
+    /// Asks the App Store for the products the last paywall showed, so the next paywall is
+    /// answered without waiting for it. Called by `TillbellComponent.start()`. Does nothing on a
+    /// first launch, or when the account cannot pay; a failure is left for the paywall to report.
+    func preload() async {
+        let ids = defaults.stringArray(forKey: Self.productIdsKey) ?? []
+        guard !ids.isEmpty, client.canMakePayments else { return }
+        _ = try? await fetch(ids)
+    }
+
+    // Asks the App Store and remembers what it returned. A product it no longer returns is forgotten.
+    private func fetch(_ ids: [String]) async throws -> [String: StoreProduct] {
+        let found = Dictionary(uniqueKeysWithValues: try await client.products(ids: ids).map { ($0.id, $0) })
+        ids.forEach { known[$0] = found[$0] }
+        return found
     }
 
     /// True when the page that sent `jsonData` may talk to the store: its `metadata.url`, added
@@ -45,8 +70,18 @@ final class TillbellStore {
         if ids.isEmpty { return ProductsReply(result: .ok, products: []) }
         guard client.canMakePayments else { return ProductsReply(result: .unavailable, message: cannotPayMessage) }
 
+        defaults.set(ids, forKey: Self.productIdsKey)
+
         do {
-            let found = Dictionary(uniqueKeysWithValues: try await client.products(ids: ids).map { ($0.id, $0) })
+            let found: [String: StoreProduct]
+            if ids.allSatisfy({ known[$0] != nil }) {
+                // Known from launch or an earlier paywall: answer now, refresh for the next one. The
+                // prices are only shown: the purchase sheet shows the price actually charged.
+                found = known
+                Task { _ = try? await fetch(ids) }
+            } else {
+                found = try await fetch(ids)
+            }
             let priced = plans.filter { $0.basePlanId == nil }.compactMap { plan in
                 found[plan.productId].map { product in
                     // No such offer: the plan is priced without one, never an error.
